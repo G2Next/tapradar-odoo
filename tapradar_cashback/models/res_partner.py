@@ -40,6 +40,10 @@ POINTS_TOKEN_SCOPE = "tapradar_cashback.points"
 MEMBER_CARD = re.compile(r"^(TRK[0-9ABCDEFGHJKMNPQRSTVWXYZ]{10})([0-9]{6})?$")
 
 
+class TapradarCardExpired(UserError):
+    """The card's code expired: the only card error the till retries with the next scan."""
+
+
 def parse_member_card(value):
     """(card number, scanned value) for a TapRadar shop card, else (None, None).
 
@@ -142,7 +146,9 @@ class ResPartner(models.Model):
             ))
         result = tapradar_api.post(self.env, company.tapradar_api_key, payload)
         if not result.get("ok"):
-            raise UserError(tapradar_error(self.env, result.get("error") or "", card="card" in payload))
+            error = result.get("error") or ""
+            exception = TapradarCardExpired if "card" in payload and error == "code_expired" else UserError
+            raise exception(tapradar_error(self.env, error, card="card" in payload))
         return result
 
     def _tapradar_link(self, payload):
@@ -201,6 +207,27 @@ class ResPartner(models.Model):
         self._tapradar_link_with_card(scanned)
         return {"partner_id": self.commercial_partner_id.id, "points_token": self._tapradar_points_token()}
 
+    def _tapradar_release_card(self):
+        """Forget the card and the link of this customer."""
+        partner = self.sudo().with_company(self.env.company)
+        partner.tapradar_card = False
+        partner.commercial_partner_id.tapradar_linked = False
+
+    @api.model
+    def _tapradar_find_by_ref(self, ref):
+        """The one customer TapRadar knows by this number; empty if unknown or ambiguous.
+
+        Searched with the user's own rights, so only customers the till may use.
+        """
+        if not ref or not isinstance(ref, str):
+            return self.browse()
+        partners = self.search([("ref", "=", ref)], limit=10)
+        match = re.match(r"^odoo-([0-9]{1,9})$", ref)
+        if match:
+            partners |= self.search([("id", "=", int(match.group(1)))])
+        partners = partners.commercial_partner_id.filtered(lambda p: p._tapradar_customer_ref() == ref)
+        return partners if len(partners) == 1 else self.browse()
+
     @api.model
     def tapradar_scan_member_card(self, scanned):
         """POS: a TapRadar card was scanned.
@@ -217,8 +244,18 @@ class ResPartner(models.Model):
         if not partner:
             return False
         result = self._tapradar_request({"type": "check_member_card", "card": scanned})
-        linked = result.get("linked") is True
+        if result.get("linked") is not True:
+            # The link was removed in the TapRadar dashboard: the card belongs to
+            # nobody again and the till asks which customer it is.
+            partner._tapradar_release_card()
+            return False
+        owner = self._tapradar_find_by_ref(result.get("customer_ref"))
+        if owner and owner != partner.commercial_partner_id:
+            # Linked with another customer since (receipt QR code or app code).
+            partner._tapradar_release_card()
+            owner.sudo().tapradar_card = card
+            partner = owner
         commercial = partner.commercial_partner_id.sudo().with_company(self.env.company)
-        if commercial.tapradar_linked != linked:
-            commercial.tapradar_linked = linked
+        if not commercial.tapradar_linked:
+            commercial.tapradar_linked = True
         return {"partner_id": partner.id, "points_token": partner._tapradar_points_token()}

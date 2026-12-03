@@ -295,6 +295,57 @@ class TestTapradarMemberCard(CashbackCommon):
                 Partner.tapradar_scan_member_card(self.CARD)
         self.assertEqual(sent[0]["payload"]["card"], self.CARD)
 
+    def test_removed_link_frees_the_card(self):
+        # "Aufheben" in the dashboard: the card must not select the old customer.
+        self.customer.write({"tapradar_card": self.CARD, "tapradar_linked": True})
+        with tapradar_api(lambda payload: (200, {"ok": True, "linked": False, "customer_ref": None})):
+            self.assertFalse(self.env["res.partner"].tapradar_scan_member_card(self.SCANNED))
+        self._reload()
+        self.assertFalse(self.customer.tapradar_card)
+        self.assertFalse(self.customer.tapradar_linked)
+
+    def test_card_follows_a_link_to_another_customer(self):
+        # Linked again with a receipt or code: TapRadar names the customer number.
+        Partner = self.env["res.partner"]
+        self.customer.write({"tapradar_card": self.CARD, "tapradar_linked": True})
+        other = Partner.create({"name": "Richtig", "ref": "K-3000"})
+        answer = {"ok": True, "linked": True, "customer_ref": "K-3000"}
+        with tapradar_api(lambda payload: (200, answer)):
+            found = Partner.tapradar_scan_member_card(self.SCANNED)
+        self.assertEqual(found["partner_id"], other.id)
+        self.assertTrue(other._tapradar_points_verified(found["points_token"]))
+        self.assertFalse(self.customer._tapradar_points_verified(found["points_token"]))
+        self._reload()
+        self.assertEqual(other.tapradar_card, self.CARD)
+        self.assertFalse(self.customer.tapradar_card)
+        self.assertFalse(self.customer.tapradar_linked)
+        # A customer without Reference is known by the Odoo id.
+        third = Partner.create({"name": "Ohne Nummer", "ref": False})
+        # Some databases number new customers automatically.
+        third.ref = False
+        answer["customer_ref"] = "odoo-%s" % third.id
+        with tapradar_api(lambda payload: (200, answer)):
+            self.assertEqual(Partner.tapradar_scan_member_card(self.SCANNED)["partner_id"], third.id)
+        self._reload()
+        self.assertEqual(third.tapradar_card, self.CARD)
+
+    def test_changed_or_ambiguous_number_keeps_the_customer(self):
+        Partner = self.env["res.partner"]
+        self.customer.tapradar_card = self.CARD
+        for ref in ("K-OLD", "K-TWICE", "odoo-999999999999", "odoo-x"):
+            if ref == "K-TWICE":
+                Partner.create([{"name": "A", "ref": ref}, {"name": "B", "ref": ref}])
+            with tapradar_api(lambda payload, ref=ref: (200, {"ok": True, "linked": True, "customer_ref": ref})):
+                self.assertEqual(Partner.tapradar_scan_member_card(self.SCANNED)["partner_id"], self.customer.id)
+        self.assertEqual(self.customer.tapradar_card, self.CARD)
+
+    def test_only_an_expired_code_is_marked_for_retry(self):
+        for error, retry in [("code_expired", True), ("already_linked_other", False), ("rate_limited", False)]:
+            with tapradar_api(lambda payload, error=error: (200, {"ok": False, "error": error})):
+                with self.assertRaises(UserError) as caught:
+                    self.customer.tapradar_link_member_card(self.SCANNED)
+            self.assertEqual(type(caught.exception).__name__ == "TapradarCardExpired", retry, error)
+
     def test_card_errors_are_shown_to_the_cashier(self):
         for error, message in [
             ("invalid_card", "not known for your shop"),

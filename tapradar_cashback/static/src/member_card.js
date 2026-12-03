@@ -54,7 +54,11 @@ async function link(screen, partnerId, card) {
     try {
         result = await screen.orm.call("res.partner", "tapradar_link_member_card", [[partnerId], card.scanned]);
     } catch (error) {
-        pending = { card: card.card, partnerId, until: Date.now() + PENDING_MS };
+        // Only an expired code is worth trying again with the same customer. After
+        // any other error the next scan asks which customer the card belongs to.
+        pending = error?.data?.name?.endsWith(".TapradarCardExpired")
+            ? { card: card.card, partnerId, until: Date.now() + PENDING_MS }
+            : null;
         return showError(screen, error);
     }
     pending = null;

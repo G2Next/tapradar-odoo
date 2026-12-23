@@ -24,7 +24,7 @@ personal gift card for their next visit.
    **Gift Card** for this campaign only. The add-on sets the program's dates itself.
 2. In the Point of Sale settings, set Gift Cards to **Scan existing cards**.
 3. New campaign: dates, percentage or fixed amount, minimum, excluded categories
-   (e.g. deposits), gift card program, valid until → **Activate**.
+   (e.g. deposits), gift card program, valid until → **Activate** (needs the TapRadar connection, see below).
 4. **Preview** shows who gets how much.
 
 Rules:
@@ -57,7 +57,7 @@ docker compose run --rm odoo odoo -d cashback_test -i tapradar_cashback \
   created in the TapRadar business account (Dashboard → "Kassensysteme" (till systems) → Odoo), agree
   to share the gift card data, then **Connect**.
 - Gift cards are sent to TapRadar automatically when they are created or change
-  (the hourly job catches up on anything missed). **Point of Sale → Products →
+  (a job every 5 minutes sends anything still waiting). **Point of Sale → Products →
   TapRadar Sync** lists every update and lets you retry failed ones.
 - **QR code on receipts** (`https://www.tapradar.app/l/odoo?...`): the customer scans
   it with the TapRadar app, which links the customer number to their account.
